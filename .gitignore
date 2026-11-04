@@ -209,3 +209,4 @@ __marimo__/
 # Local account tokens and private receipt archive
 .lidlplus/
 receipts/
+.DS_Store
