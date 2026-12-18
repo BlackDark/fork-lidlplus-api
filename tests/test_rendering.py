@@ -25,6 +25,7 @@ import sys
 from lidlplus_api.archive import renderer, create_context, render_receipt
 rows = ''.join(f'<p>Article {i}: Äpfel, Café - 1,99 €</p>' for i in range(120))
 detail = {
+    'store': {'name': 'Lidl', 'address': 'Musterstr. 1', 'postalCode': '10115', 'locality': 'Berlin'},
     'htmlPrintedReceipt': '<h1>Receipt</h1>' + rows + '<b>END</b>',
     'returnedHtmlTickets': [{'htmlPrintedReceipt': '<h1>Return</h1><p>1,99 €</p>'}],
 }

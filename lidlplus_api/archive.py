@@ -105,6 +105,47 @@ def _sync_receipt_pdfs(stem, detail, pdf_output):
     return copied
 
 
+PDF_HEADING_SCRIPT = """({title, location}) => {
+  const header = document.createElement("header");
+  header.style.cssText = "margin: 0 0 8px; color: #111; font-family: sans-serif;";
+  const heading = document.createElement("h1");
+  heading.textContent = title;
+  heading.style.cssText = "font: bold 16px sans-serif; margin: 0;";
+  header.append(heading);
+  if (location) {
+    const sub = document.createElement("p");
+    sub.textContent = location;
+    sub.style.cssText = "font: 12px sans-serif; margin: 2px 0 0; color: #444;";
+    header.append(sub);
+  }
+  document.body.prepend(header);
+}"""
+
+
+def _pdf_heading(detail, *, is_return=False):
+    title = (
+        "Supermarkt Lidl – Retoure (Return)"
+        if is_return
+        else "Supermarkt Lidl – Kassenbon (Receipt)"
+    )
+    store = detail.get("store") if isinstance(detail.get("store"), dict) else {}
+    name = str(store.get("name") or "").strip()
+    address = str(store.get("address") or "").strip()
+    city = " ".join(
+        part
+        for part in (
+            str(store.get("postalCode") or "").strip(),
+            str(store.get("locality") or "").strip(),
+        )
+        if part
+    )
+    parts = []
+    for part in (name, address, city):
+        if part and part not in parts:
+            parts.append(part)
+    return {"title": title, "location": ", ".join(parts)}
+
+
 def render_receipt(context, detail, destination):
     """Keep original HTML and render the purchase and any returned receipts."""
     documents = [detail] + (detail.get("returnedHtmlTickets") or [])
@@ -128,20 +169,28 @@ def render_receipt(context, detail, destination):
                 quality=95,
                 full_page=True,
             )
+            page.evaluate(
+                PDF_HEADING_SCRIPT,
+                _pdf_heading(detail, is_return=index > 0),
+            )
             # Print the original HTML, keeping text selectable and paginating long receipts.
             temporary = stem.with_suffix(".pdf.tmp")
-            page.pdf(
-                path=str(temporary),
-                format="A4",
-                print_background=True,
-                margin={
-                    "top": "10mm",
-                    "bottom": "10mm",
-                    "left": "10mm",
-                    "right": "10mm",
-                },
-            )
-            temporary.replace(stem.with_suffix(".pdf"))
+            try:
+                page.pdf(
+                    path=str(temporary),
+                    format="A4",
+                    print_background=True,
+                    margin={
+                        "top": "10mm",
+                        "bottom": "10mm",
+                        "left": "10mm",
+                        "right": "10mm",
+                    },
+                )
+                temporary.replace(stem.with_suffix(".pdf"))
+            except Exception:
+                temporary.unlink(missing_ok=True)
+                raise
         finally:
             page.close()
 

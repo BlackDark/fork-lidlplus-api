@@ -283,3 +283,71 @@ def test_cli_download_and_convert_pdf_output_flags(tmp_path, monkeypatch):
     )
     assert main() == 0
     assert recorded["convert"][1]["pdf_output"] is None
+
+
+def test_pdf_heading_formats_title_and_store_location():
+    from lidlplus_api.archive import _pdf_heading
+
+    detail = {
+        "store": {
+            "name": "Lidl Filiale",
+            "address": "Musterstr. 12",
+            "postalCode": "12345",
+            "locality": "Berlin",
+        }
+    }
+    assert _pdf_heading(detail) == {
+        "title": "Supermarkt Lidl – Kassenbon (Receipt)",
+        "location": "Lidl Filiale, Musterstr. 12, 12345 Berlin",
+    }
+    assert _pdf_heading(detail, is_return=True) == {
+        "title": "Supermarkt Lidl – Retoure (Return)",
+        "location": "Lidl Filiale, Musterstr. 12, 12345 Berlin",
+    }
+    assert _pdf_heading({}) == {
+        "title": "Supermarkt Lidl – Kassenbon (Receipt)",
+        "location": "",
+    }
+
+
+def test_render_receipt_injects_pdf_heading_after_screenshot(tmp_path):
+    from lidlplus_api.archive import PDF_HEADING_SCRIPT, render_receipt
+
+    events = []
+    page = MagicMock()
+    page.screenshot.side_effect = lambda **kw: (
+        events.append("screenshot"),
+        tmp_path.joinpath("receipt.jpg").write_bytes(b"jpg"),
+    )
+    page.evaluate.side_effect = lambda script, arg: events.append(
+        ("evaluate", script, arg)
+    )
+    page.pdf.side_effect = lambda **kw: (
+        events.append("pdf"),
+        tmp_path.joinpath("receipt.pdf.tmp").write_bytes(b"%PDF-1.4"),
+    )
+    context = MagicMock()
+    context.new_page.return_value = page
+
+    detail = {
+        "htmlPrintedReceipt": "<p>Original</p>",
+        "store": {
+            "address": "Hauptstr. 1",
+            "postalCode": "80331",
+            "locality": "München",
+        },
+    }
+    render_receipt(context, detail, tmp_path / "receipt")
+
+    assert events[0] == "screenshot"
+    assert events[1] == (
+        "evaluate",
+        PDF_HEADING_SCRIPT,
+        {
+            "title": "Supermarkt Lidl – Kassenbon (Receipt)",
+            "location": "Hauptstr. 1, 80331 München",
+        },
+    )
+    assert events[2] == "pdf"
+    assert (tmp_path / "receipt.html").read_text(encoding="utf-8") == "<p>Original</p>"
+    assert (tmp_path / "receipt.pdf").read_bytes() == b"%PDF-1.4"
