@@ -105,45 +105,72 @@ def _sync_receipt_pdfs(stem, detail, pdf_output):
     return copied
 
 
-PDF_HEADING_SCRIPT = """({title, location}) => {
-  const header = document.createElement("header");
-  header.style.cssText = "margin: 0 0 8px; color: #111; font-family: sans-serif;";
+PDF_HEADING_SCRIPT = """({title}) => {
+  const style = document.createElement("style");
+  style.textContent = "html, body, pre { margin: 0 !important; padding: 0 !important; }";
+  (document.head || document.documentElement).append(style);
+  for (const pre of document.querySelectorAll("pre")) {
+    const trimLeading = (node) => {
+      while (node.firstChild) {
+        const child = node.firstChild;
+        if (child.nodeType === Node.TEXT_NODE) {
+          child.textContent = child.textContent.replace(/^(?:[ \\t]*\\r?\\n)+/, "");
+          if (child.textContent.length === 0) {
+            child.remove();
+            continue;
+          }
+          return true;
+        }
+        if (child.nodeType === Node.ELEMENT_NODE) {
+          if (child.textContent.trim() === "" && child.querySelector("img, svg, canvas") === null) {
+            child.remove();
+            continue;
+          }
+          if (trimLeading(child)) return true;
+        }
+        return true;
+      }
+      return false;
+    };
+    const trimTrailing = (node) => {
+      while (node.lastChild) {
+        const child = node.lastChild;
+        if (child.nodeType === Node.TEXT_NODE) {
+          child.textContent = child.textContent.replace(/(?:\\r?\\n[ \\t]*)+$/, "");
+          if (child.textContent.length === 0) {
+            child.remove();
+            continue;
+          }
+          return true;
+        }
+        if (child.nodeType === Node.ELEMENT_NODE) {
+          if (child.textContent.trim() === "" && child.querySelector("img, svg, canvas") === null) {
+            child.remove();
+            continue;
+          }
+          if (trimTrailing(child)) return true;
+        }
+        return true;
+      }
+      return false;
+    };
+    trimLeading(pre);
+    trimTrailing(pre);
+  }
   const heading = document.createElement("h1");
   heading.textContent = title;
-  heading.style.cssText = "font: bold 16px sans-serif; margin: 0;";
-  header.append(heading);
-  if (location) {
-    const sub = document.createElement("p");
-    sub.textContent = location;
-    sub.style.cssText = "font: 12px sans-serif; margin: 2px 0 0; color: #444;";
-    header.append(sub);
-  }
-  document.body.prepend(header);
+  heading.style.cssText = "font: bold 14px sans-serif; margin: 0 0 4px; color: #111;";
+  document.body.prepend(heading);
 }"""
 
 
-def _pdf_heading(detail, *, is_return=False):
+def _pdf_heading(*, is_return=False):
     title = (
         "Supermarkt Lidl – Retoure (Return)"
         if is_return
         else "Supermarkt Lidl – Kassenbon (Receipt)"
     )
-    store = detail.get("store") if isinstance(detail.get("store"), dict) else {}
-    name = str(store.get("name") or "").strip()
-    address = str(store.get("address") or "").strip()
-    city = " ".join(
-        part
-        for part in (
-            str(store.get("postalCode") or "").strip(),
-            str(store.get("locality") or "").strip(),
-        )
-        if part
-    )
-    parts = []
-    for part in (name, address, city):
-        if part and part not in parts:
-            parts.append(part)
-    return {"title": title, "location": ", ".join(parts)}
+    return {"title": title}
 
 
 def render_receipt(context, detail, destination):
@@ -171,7 +198,7 @@ def render_receipt(context, detail, destination):
             )
             page.evaluate(
                 PDF_HEADING_SCRIPT,
-                _pdf_heading(detail, is_return=index > 0),
+                _pdf_heading(is_return=index > 0),
             )
             # Print the original HTML, keeping text selectable and paginating long receipts.
             temporary = stem.with_suffix(".pdf.tmp")
@@ -181,8 +208,8 @@ def render_receipt(context, detail, destination):
                     format="A4",
                     print_background=True,
                     margin={
-                        "top": "10mm",
-                        "bottom": "10mm",
+                        "top": "6mm",
+                        "bottom": "6mm",
                         "left": "10mm",
                         "right": "10mm",
                     },

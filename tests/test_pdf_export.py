@@ -285,28 +285,12 @@ def test_cli_download_and_convert_pdf_output_flags(tmp_path, monkeypatch):
     assert recorded["convert"][1]["pdf_output"] is None
 
 
-def test_pdf_heading_formats_title_and_store_location():
+def test_pdf_heading_formats_title_without_address():
     from lidlplus_api.archive import _pdf_heading
 
-    detail = {
-        "store": {
-            "name": "Lidl Filiale",
-            "address": "Musterstr. 12",
-            "postalCode": "12345",
-            "locality": "Berlin",
-        }
-    }
-    assert _pdf_heading(detail) == {
-        "title": "Supermarkt Lidl – Kassenbon (Receipt)",
-        "location": "Lidl Filiale, Musterstr. 12, 12345 Berlin",
-    }
-    assert _pdf_heading(detail, is_return=True) == {
-        "title": "Supermarkt Lidl – Retoure (Return)",
-        "location": "Lidl Filiale, Musterstr. 12, 12345 Berlin",
-    }
-    assert _pdf_heading({}) == {
-        "title": "Supermarkt Lidl – Kassenbon (Receipt)",
-        "location": "",
+    assert _pdf_heading() == {"title": "Supermarkt Lidl – Kassenbon (Receipt)"}
+    assert _pdf_heading(is_return=True) == {
+        "title": "Supermarkt Lidl – Retoure (Return)"
     }
 
 
@@ -329,24 +313,14 @@ def test_render_receipt_injects_pdf_heading_after_screenshot(tmp_path):
     context = MagicMock()
     context.new_page.return_value = page
 
-    detail = {
-        "htmlPrintedReceipt": "<p>Original</p>",
-        "store": {
-            "address": "Hauptstr. 1",
-            "postalCode": "80331",
-            "locality": "München",
-        },
-    }
+    detail = {"htmlPrintedReceipt": "<p>Original</p>"}
     render_receipt(context, detail, tmp_path / "receipt")
 
     assert events[0] == "screenshot"
     assert events[1] == (
         "evaluate",
         PDF_HEADING_SCRIPT,
-        {
-            "title": "Supermarkt Lidl – Kassenbon (Receipt)",
-            "location": "Hauptstr. 1, 80331 München",
-        },
+        {"title": "Supermarkt Lidl – Kassenbon (Receipt)"},
     )
     assert events[2] == "pdf"
     assert (tmp_path / "receipt.html").read_text(encoding="utf-8") == "<p>Original</p>"

@@ -51,6 +51,50 @@ with renderer() as p:
     os.environ.get("LIDLPLUS_RENDER_TESTS") != "1",
     reason="Set LIDLPLUS_RENDER_TESTS=1 after installing Chromium",
 )
+def test_leading_blank_lines_are_trimmed_to_keep_receipt_single_page(tmp_path):
+    env = os.environ.copy()
+    env.setdefault(
+        "PLAYWRIGHT_BROWSERS_PATH", str(Path(".lidlplus/browsers").resolve())
+    )
+    script = """
+from pathlib import Path
+import sys
+from lidlplus_api.archive import renderer, create_context, render_receipt
+lines = '\\n'.join(f'Article {i:02d}                      1,99 A' for i in range(52))
+html = (
+    '<html><body><pre>'
+    '<span class="header">'
+    '<span id="header_line_1"></span>\\n'
+    '<span id="header_line_2"></span>\\n'
+    '<span id="header_line_3"></span>\\n'
+    '   Lidl Musterstr. 1\\n'
+    '</span>'
+    + lines
+    + '\\n\\n</pre></body></html>'
+)
+with renderer() as p:
+    browser = p.chromium.launch()
+    try:
+        render_receipt(
+            create_context(browser),
+            {'htmlPrintedReceipt': html},
+            Path(sys.argv[1]) / 'receipt',
+        )
+    finally:
+        browser.close()
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)], env=env, check=True, timeout=60
+    )
+    pdf_bytes = (tmp_path / "receipt.pdf").read_bytes()
+    assert pdf_bytes.startswith(b"%PDF")
+    assert b"/Count 1" in pdf_bytes
+
+
+@pytest.mark.skipif(
+    os.environ.get("LIDLPLUS_RENDER_TESTS") != "1",
+    reason="Set LIDLPLUS_RENDER_TESTS=1 after installing Chromium",
+)
 @pytest.mark.parametrize("clicked", ["timer", "button", "iframe", "log-only"])
 def test_login_captures_javascript_native_app_navigation(clicked):
     env = os.environ.copy()
