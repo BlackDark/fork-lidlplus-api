@@ -216,3 +216,116 @@ def test_generic_lidl_error_stops_login_instead_of_waiting(monkeypatch):
         api.login()
     assert api.refresh_token == ""
     page.wait_for_timeout.assert_called_once()
+
+
+def _write_complete_receipt(output, summary, detail):
+    stem = receipt_destination(output, summary)
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    stem.with_suffix(".json").write_text(json.dumps(detail), encoding="utf-8")
+    stem.with_name(f"{stem.name}_summary.json").write_text(
+        json.dumps(summary), encoding="utf-8"
+    )
+    documents = [detail] + (detail.get("returnedHtmlTickets") or [])
+    for index, document in enumerate(documents):
+        doc_stem = stem if index == 0 else stem.with_name(f"{stem.name}-return-{index}")
+        doc_stem.with_suffix(".html").write_text(
+            document["htmlPrintedReceipt"], encoding="utf-8"
+        )
+        doc_stem.with_suffix(".jpg").write_bytes(b"\xff\xd8\xff\xd9")
+        doc_stem.with_suffix(".pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+    return stem
+
+
+def test_incremental_download_skips_complete_receipts_without_launching_chromium(
+    tmp_path, monkeypatch
+):
+    summary = {"id": "complete-1", "date": "2026-11-28"}
+    detail = {
+        "htmlPrintedReceipt": "<p>Main</p>",
+        "returnedHtmlTickets": [{"htmlPrintedReceipt": "<p>Return</p>"}],
+    }
+    _write_complete_receipt(tmp_path, summary, detail)
+
+    api = Mock()
+    api.iter_receipts.return_value = [summary]
+    launch_renderer = Mock(side_effect=AssertionError("Chromium must not launch"))
+    monkeypatch.setattr("lidlplus_api.archive.renderer", launch_renderer)
+    render = Mock(side_effect=AssertionError("render_receipt must not run"))
+    monkeypatch.setattr("lidlplus_api.archive.render_receipt", render)
+
+    count, failures = download_receipts(api, tmp_path, progress=lambda _: None)
+    assert (count, failures) == (0, [])
+    api.receipt.assert_not_called()
+    launch_renderer.assert_not_called()
+    render.assert_not_called()
+
+
+def test_incremental_download_rerenders_incomplete_return_without_refetching(
+    tmp_path, monkeypatch
+):
+    summary = {"id": "partial-return", "date": "2026-11-28"}
+    detail = {
+        "htmlPrintedReceipt": "<p>Main</p>",
+        "returnedHtmlTickets": [{"htmlPrintedReceipt": "<p>Return</p>"}],
+    }
+    stem = _write_complete_receipt(tmp_path, summary, detail)
+    stem.with_name(f"{stem.name}-return-1.pdf").unlink()
+
+    api = Mock()
+    api.iter_receipts.return_value = [summary]
+    playwright = MagicMock()
+    launch_renderer = Mock(return_value=playwright)
+    monkeypatch.setattr("lidlplus_api.archive.renderer", launch_renderer)
+    render = Mock()
+    monkeypatch.setattr("lidlplus_api.archive.render_receipt", render)
+
+    count, failures = download_receipts(api, tmp_path, progress=lambda _: None)
+    assert (count, failures) == (1, [])
+    api.receipt.assert_not_called()
+    launch_renderer.assert_called_once()
+    render.assert_called_once()
+
+
+def test_incremental_download_does_not_miss_second_same_day_receipt(
+    tmp_path, monkeypatch
+):
+    first = {"id": "morning-trip", "date": "2026-11-28T09:15:00+01:00"}
+    second = {"id": "evening-trip", "date": "2026-11-28T18:45:00+01:00"}
+    _write_complete_receipt(tmp_path, first, {"htmlPrintedReceipt": "<p>Morning</p>"})
+
+    api = Mock()
+    api.iter_receipts.return_value = [first, second]
+    api.receipt.return_value = {"htmlPrintedReceipt": "<p>Evening</p>"}
+    playwright = MagicMock()
+    launch_renderer = Mock(return_value=playwright)
+    monkeypatch.setattr("lidlplus_api.archive.renderer", launch_renderer)
+    render = Mock()
+    monkeypatch.setattr("lidlplus_api.archive.render_receipt", render)
+
+    count, failures = download_receipts(api, tmp_path, progress=lambda _: None)
+    assert (count, failures) == (1, [])
+    api.receipt.assert_called_once_with("evening-trip")
+    launch_renderer.assert_called_once()
+    assert [call.args[2].name for call in render.call_args_list] == [
+        "2026-11-28_evening-trip"
+    ]
+
+
+def test_overwrite_refetches_and_rerenders_complete_receipt(tmp_path, monkeypatch):
+    summary = {"id": "complete-1", "date": "2026-11-28"}
+    _write_complete_receipt(tmp_path, summary, {"htmlPrintedReceipt": "<p>Old</p>"})
+
+    api = Mock()
+    api.iter_receipts.return_value = [summary]
+    api.receipt.return_value = {"htmlPrintedReceipt": "<p>New</p>"}
+    playwright = MagicMock()
+    monkeypatch.setattr("lidlplus_api.archive.renderer", lambda: playwright)
+    render = Mock()
+    monkeypatch.setattr("lidlplus_api.archive.render_receipt", render)
+
+    count, failures = download_receipts(
+        api, tmp_path, overwrite=True, progress=lambda _: None
+    )
+    assert (count, failures) == (1, [])
+    api.receipt.assert_called_once_with("complete-1")
+    render.assert_called_once()

@@ -32,6 +32,26 @@ def summary_path(stem):
     return stem.with_name(f"{stem.name}_summary.json")
 
 
+def receipt_document_stems(stem, detail):
+    """Return output stems for the main receipt and any associated return tickets."""
+    returns = detail.get("returnedHtmlTickets") or []
+    return [
+        stem if index == 0 else stem.with_name(f"{stem.name}-return-{index}")
+        for index in range(1 + len(returns))
+    ]
+
+
+def is_receipt_complete(stem, detail):
+    """Return True when JSON, summary, and all rendered files already exist on disk."""
+    if not stem.with_suffix(".json").is_file() or not summary_path(stem).is_file():
+        return False
+    for doc_stem in receipt_document_stems(stem, detail):
+        for suffix in (".html", ".jpg", ".pdf"):
+            if not doc_stem.with_suffix(suffix).is_file():
+                return False
+    return True
+
+
 def save_receipt(stem, detail, summary):
     write_json(stem.with_suffix(".json"), detail)
     write_json(summary_path(stem), summary)
@@ -116,8 +136,56 @@ def create_context(browser):
     return context
 
 
+class _LazyRenderer:
+    """Launch Chromium only if at least one receipt actually requires rendering."""
+
+    def __init__(self):
+        self._manager = None
+        self._browser = None
+        self._context = None
+
+    def __enter__(self):
+        return self
+
+    def context(self):
+        if self._context is None:
+            self._manager = renderer()
+            playwright = self._manager.__enter__()
+            try:
+                self._browser = playwright.chromium.launch()
+                self._context = create_context(self._browser)
+            except BaseException:
+                self.close()
+                raise
+        return self._context
+
+    def close(self):
+        browser = self._browser
+        manager = self._manager
+        self._context = None
+        self._browser = None
+        self._manager = None
+        try:
+            if browser is not None:
+                browser.close()
+        finally:
+            if manager is not None:
+                manager.__exit__(None, None, None)
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+        return False
+
+
 def download_receipts(
-    api, output, *, overwrite=False, progress=print, period=None, since=None, until=None
+    api,
+    output,
+    *,
+    overwrite=False,
+    progress=print,
+    period=None,
+    since=None,
+    until=None,
 ):
     """Download and export receipts, optionally selected by inclusive purchase dates."""
     dates = resolve_date_range(period=period, since=since, until=until)
@@ -125,10 +193,8 @@ def download_receipts(
     output.mkdir(parents=True, exist_ok=True)
     failures = []
     count = 0
-    with renderer() as p:
-        browser = p.chromium.launch()
+    with _LazyRenderer() as lazy:
         try:
-            context = create_context(browser)
             for summary in api.iter_receipts(since=dates.since, until=dates.until):
                 ticket_id = summary["id"]
                 try:
@@ -146,20 +212,23 @@ def download_receipts(
                     )
                     if cached.exists() and not overwrite:
                         detail = json.loads(cached.read_text(encoding="utf-8"))
+                        if not isinstance(detail, dict):
+                            raise ValueError("Unexpected cached receipt detail.")
+                        if is_receipt_complete(stem, detail):
+                            progress(f"Skipped receipt (already exported): {ticket_id}")
+                            continue
                     else:
                         detail = api.receipt(ticket_id)
                         if not isinstance(detail, dict):
                             raise ValueError("Unexpected receipt detail response.")
                     save_receipt(stem, detail, summary)
-                    # Re-render cached data to repair any interrupted export.
-                    render_receipt(context, detail, stem)
+                    render_receipt(lazy.context(), detail, stem)
                     count += 1
                     progress(f"Exported receipt {count}: {ticket_id}")
                 except Exception as exc:
                     failures.append({"id": ticket_id, "error": str(exc)})
                     progress(f"Failed receipt {ticket_id}: {exc}")
         finally:
-            browser.close()
             write_json(output / "failures.json", failures)
     return count, failures
 
@@ -177,35 +246,30 @@ def convert_receipts(output, *, period=None, since=None, until=None):
         raise ValueError("No downloaded receipt JSON files found.")
     count = 0
     seen = set()
-    with renderer() as p:
-        browser = p.chromium.launch()
-        try:
-            context = create_context(browser)
-            for path in paths:
-                detail = json.loads(path.read_text(encoding="utf-8"))
-                metadata = (
-                    path.with_name("summary.json")
-                    if path.name == "receipt.json"
-                    else summary_path(path.with_suffix(""))
-                )
-                summary = (
-                    json.loads(metadata.read_text(encoding="utf-8"))
-                    if metadata.exists()
-                    else detail
-                )
-                if not dates.matches(summary):
-                    continue
-                stem = receipt_destination(output, summary)
-                if summary["id"] in seen:
-                    continue
-                seen.add(summary["id"])
-                save_receipt(stem, detail, summary)
-                render_receipt(
-                    context,
-                    detail,
-                    stem,
-                )
-                count += 1
-        finally:
-            browser.close()
+    with _LazyRenderer() as lazy:
+        for path in paths:
+            detail = json.loads(path.read_text(encoding="utf-8"))
+            metadata = (
+                path.with_name("summary.json")
+                if path.name == "receipt.json"
+                else summary_path(path.with_suffix(""))
+            )
+            summary = (
+                json.loads(metadata.read_text(encoding="utf-8"))
+                if metadata.exists()
+                else detail
+            )
+            if not dates.matches(summary):
+                continue
+            stem = receipt_destination(output, summary)
+            if summary["id"] in seen:
+                continue
+            seen.add(summary["id"])
+            save_receipt(stem, detail, summary)
+            render_receipt(
+                lazy.context(),
+                detail,
+                stem,
+            )
+            count += 1
     return count
