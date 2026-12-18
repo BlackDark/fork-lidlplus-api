@@ -13,10 +13,8 @@ uv sync --locked
 uv run lidlplus install-browser
 ```
 
-uv installs the Python version in `.python-version` automatically. This project
-uses Python 3.15.0, the newest stable build offered by the installed uv runtime
-catalog when migrated. Python 3.15.1 was released but was not yet available in
-that catalog. Dependencies are resolved in `uv.lock`; setup and publishing use
+uv installs the Python version in `.python-version` automatically (currently
+Python 3.15.3). Dependencies are resolved in `uv.lock`; setup and publishing use
 uv throughout. No system Python packages are needed. Chromium is stored locally in
 `.lidlplus/browsers/` (or `PLAYWRIGHT_BROWSERS_PATH` if set).
 
@@ -74,17 +72,46 @@ PDFs are generated directly from the HTML to preserve text quality. There is one
 PDF per receipt (plus separate return PDFs). An empty account exports no files
 except the failure report. Only receipts still made available by Lidl can be downloaded.
 
-Run the same command again after an interruption. Already downloaded JSON is reused
-and JPG/PDF files are rebuilt. Older hash-named folders are also recognized as a
+Run the same command again after an interruption or on a regular schedule.
+Receipts whose JSON, summary, and rendered HTML/JPG/PDF files (including any
+return documents) already exist are skipped per receipt ID without refetching
+details or launching Chromium—multiple purchases on the same day are still
+detected individually. Incomplete receipts reuse cached JSON and only re-render
+missing outputs. Older hash-named and flat-date folders are also recognized as a
 cache: matching receipts are copied into the dated layout without refetching
 full details. Existing legacy files are retained. `convert` supports the old hash,
 flat date, and nested month/date layouts and processes each matching receipt once.
-Use `--overwrite` to fetch receipt details again:
+Use `--overwrite` to fetch receipt details and re-render again:
 
 ```sh
 uv run lidlplus download --output receipts --overwrite
 uv run lidlplus convert --output receipts
 ```
+
+By default, `download` and `convert` also sync all receipt PDFs (including
+skipped complete receipts) into a Year/Month PDF-only directory (`pdfs/YYYY/MM/`).
+Customize the path with `--pdf-output DIR` or disable it with `--no-pdf-export`.
+
+## Export PDFs by Year and Month
+
+To build or refresh a PDF-only folder tree grouped by `YYYY/MM` from an existing
+archive without logging in or launching Chromium:
+
+```sh
+uv run lidlplus export-pdfs
+uv run lidlplus export-pdfs --input receipts --output pdfs --period last-month
+```
+
+This creates a copy-paste-friendly layout containing only PDFs:
+
+```text
+pdfs/
+  2026/
+    10/
+      2026-10-24_<receipt-id>.pdf
+```
+
+Already up-to-date PDFs are skipped. `pdfs/` is gitignored by default.
 
 `convert` rebuilds exports from local JSON without logging in. Rendering may fetch
 HTTPS images, fonts and styles referenced by Lidl's HTML. Scripts are disabled.
@@ -106,7 +133,7 @@ by using a different auth file and output directory for each account.
 
 ## Export a month, year, or date range
 
-The same filters work with `download` and `convert`:
+The same filters work with `download`, `convert`, and `export-pdfs`:
 
 ```sh
 uv run lidlplus download --period this-month
@@ -115,6 +142,7 @@ uv run lidlplus download --period this-year
 uv run lidlplus download --since 2026-10-01 --until 2026-10-31 --output receipts-october
 uv run lidlplus convert --period last-month
 uv run lidlplus convert --since 2026-10-24 --until 2026-10-24
+uv run lidlplus export-pdfs --period this-year
 ```
 
 Both endpoints are inclusive. Use only `--since` or only `--until` for an
@@ -150,11 +178,12 @@ one page; `api.iter_receipts()` yields summaries from all pages. Use
 Date filters are also available as Python functions:
 
 ```python
-from lidlplus_api import download_receipts, convert_receipts
+from lidlplus_api import convert_receipts, download_receipts, export_pdfs
 
-download_receipts(api, "receipts", period="last-month")
+download_receipts(api, "receipts", period="last-month", pdf_output="pdfs")
 download_receipts(api, "receipts-october", since="2026-10-01", until="2026-10-31")
-convert_receipts("receipts", period="this-year")
+convert_receipts("receipts", period="this-year", pdf_output="pdfs")
+export_pdfs("receipts", "pdfs", period="this-year")
 for summary in api.iter_receipts(since="2026-01-01", until="2026-12-31"):
     print(summary["id"])
 ```

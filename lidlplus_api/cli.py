@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 from .api import LidlPlusApi
-from .archive import convert_receipts, download_receipts
+from .archive import convert_receipts, download_receipts, export_pdfs
 from .dates import resolve_date_range
 
 
@@ -63,6 +63,24 @@ def main():
     convert.add_argument("--output", type=Path, default=Path("receipts"))
     for command in (download, convert):
         command.add_argument(
+            "--pdf-output",
+            type=Path,
+            default=Path("pdfs"),
+            help="Directory for Year/Month PDF-only export (YYYY/MM/*.pdf)",
+        )
+        command.add_argument(
+            "--no-pdf-export",
+            action="store_true",
+            help="Do not copy PDFs into the Year/Month PDF directory",
+        )
+    export_pdfs_cmd = commands.add_parser(
+        "export-pdfs",
+        help="Copy receipt PDFs into a Year/Month folder structure (YYYY/MM/*.pdf)",
+    )
+    export_pdfs_cmd.add_argument("--input", type=Path, default=Path("receipts"))
+    export_pdfs_cmd.add_argument("--output", type=Path, default=Path("pdfs"))
+    for command in (download, convert, export_pdfs_cmd):
+        command.add_argument(
             "--period",
             choices=["this-month", "last-month", "this-year"],
             help="Select a calendar period using the local date",
@@ -79,7 +97,7 @@ def main():
     )
     try:
         filters = {}
-        if args.command in {"download", "convert"}:
+        if args.command in {"download", "convert", "export-pdfs"}:
             dates = resolve_date_range(
                 period=args.period, since=args.since, until=args.until
             )
@@ -88,8 +106,14 @@ def main():
             return subprocess.call(
                 [sys.executable, "-m", "playwright", "install", "chromium"]
             )
-        if args.command == "convert":
-            print(f"Converted {convert_receipts(args.output, **filters)} receipts.")
+        if args.command == "export-pdfs":
+            copied = export_pdfs(args.input, args.output, **filters)
+            print(f"Exported {copied} PDFs to {args.output}.")
+        elif args.command == "convert":
+            pdf_output = None if args.no_pdf_export else args.pdf_output
+            print(
+                f"Converted {convert_receipts(args.output, pdf_output=pdf_output, **filters)} receipts."
+            )
         elif args.command == "login":
             api = LidlPlusApi(args.language, args.country)
             print(
@@ -105,9 +129,14 @@ def main():
                 )
             auth = json.loads(args.auth_file.read_text(encoding="utf-8"))
             api = LidlPlusApi(auth["language"], auth["country"], auth["refresh_token"])
+            pdf_output = None if args.no_pdf_export else args.pdf_output
             try:
                 count, failures = download_receipts(
-                    api, args.output, overwrite=args.overwrite, **filters
+                    api,
+                    args.output,
+                    overwrite=args.overwrite,
+                    pdf_output=pdf_output,
+                    **filters,
                 )
             finally:
                 # Refresh tokens may rotate even if a later receipt fails.
