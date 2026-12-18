@@ -142,6 +142,11 @@ class LidlPlusApi:
                 cdp = page.context.new_cdp_session(page)
                 cdp.send("Page.enable")
                 cdp.on("Page.frameRequestedNavigation", capture_navigation)
+                cdp.send("Network.enable")
+                cdp.on(
+                    "Network.requestWillBeSent",
+                    lambda event: capture_navigation(event.get("request", {})),
+                )
 
                 def capture_blocked_app_launch(event):
                     # Chromium can reject an external protocol before emitting a
