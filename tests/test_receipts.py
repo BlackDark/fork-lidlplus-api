@@ -52,7 +52,10 @@ def test_truncated_listing_is_reported():
 def test_auth_file_is_private_and_replaced(tmp_path):
     api = LidlPlusApi("de", "DE", "first")
     path = tmp_path / "auth.json"
+    path.write_text("{}", encoding="utf-8")
+    path.chmod(0o644)
     save_auth(path, api)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
     api._refresh_token = "rotated"
     save_auth(path, api)
     assert json.loads(path.read_text())["refresh_token"] == "rotated"

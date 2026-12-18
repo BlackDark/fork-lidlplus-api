@@ -26,6 +26,7 @@ def save_auth(path, api):
                 },
                 stream,
             )
+        os.chmod(temporary, 0o600)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
